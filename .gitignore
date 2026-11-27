@@ -1,0 +1,15 @@
+# build output
+/hyper-dlp
+/hyper-dlp.exe
+/dist/
+
+# downloads / test artefacts
+/testout/
+*.part
+*.info.json
+*.m4a
+*.webm
+
+# editor / OS
+.DS_Store
+Thumbs.db
