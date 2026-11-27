@@ -4,29 +4,32 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"hyper-dlp/internal/api"
 	"hyper-dlp/internal/download"
 	"hyper-dlp/internal/innertube"
 	"hyper-dlp/internal/tag"
 )
 
-const usage = `hyper-dlp - lightweight YouTube Music grabber
+const usage = `hyper-dlp - lightweight YouTube Music grabber + API
 
 Usage:
   hyper-dlp search   <query> [--limit N] [--json]
   hyper-dlp url      <videoId|URL> [--json]
   hyper-dlp download <videoId|URL> [-o DIR] [--name NAME] [--no-tag] [--json]
+  hyper-dlp serve    [--addr :8080]
   hyper-dlp browse   <browseId> [--json]
   hyper-dlp radio    <videoId|URL> [--json]
 
 Examples:
   hyper-dlp search "lo-fi beats" --limit 5
   hyper-dlp download "https://music.youtube.com/watch?v=dQw4w9WgXcQ" -o music
-  hyper-dlp browse MPREb_q16Gzaa1WK8
-  hyper-dlp radio dWznTIKG26k
+  hyper-dlp serve --addr :8080
 `
 
 func main() {
@@ -42,6 +45,8 @@ func main() {
 		err = cmdURL(os.Args[2:])
 	case "download", "dl", "d":
 		err = cmdDownload(os.Args[2:])
+	case "serve", "server":
+		err = cmdServe(os.Args[2:])
 	case "browse":
 		err = cmdBrowse(os.Args[2:])
 	case "radio", "r":
@@ -231,6 +236,34 @@ func cmdDownload(args []string) error {
 	return nil
 }
 
+func cmdServe(args []string) error {
+	as := parseFlags(args, "addr", "port")
+	addr := as.get("addr")
+	if addr == "" {
+		port := as.get("port")
+		if port == "" {
+			port = "8080"
+		}
+		addr = ":" + port
+	}
+	ctx := context.Background()
+	c := innertube.New()
+	if vd, err := c.FetchVisitorData(ctx); err == nil {
+		c.VisitorData = vd
+	}
+	srv := api.New(c)
+	fmt.Printf("hyper-dlp API listening on http://localhost%s\n\n", addr)
+	fmt.Println("  GET /search?q=&type=songs|albums|artists|playlists|videos&limit=20")
+	fmt.Println("  GET /suggest?q=")
+	fmt.Println("  GET /song/{id}")
+	fmt.Println("  GET /stream/{id}         -> resolved stream JSON")
+	fmt.Println("  GET /stream/{id}/audio   -> live audio (Range / seeking)")
+	fmt.Println("  GET /album/{id}  /artist/{id}  /playlist/{id}")
+	fmt.Println("  GET /radio/{id}  /home  /browse?id=")
+	server := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	return server.ListenAndServe()
+}
+
 func cmdBrowse(args []string) error {
 	as := parseFlags(args)
 	if len(as.pos) < 1 {
@@ -291,7 +324,6 @@ func printPage(page *innertube.Page) {
 }
 
 // ---- helpers ----------------------------------------------------------------
-
 func printJSON(v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
