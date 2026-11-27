@@ -19,11 +19,14 @@ Usage:
   hyper-dlp search   <query> [--limit N] [--json]
   hyper-dlp url      <videoId|URL> [--json]
   hyper-dlp download <videoId|URL> [-o DIR] [--name NAME] [--no-tag] [--json]
+  hyper-dlp browse   <browseId> [--json]
+  hyper-dlp radio    <videoId|URL> [--json]
 
 Examples:
   hyper-dlp search "lo-fi beats" --limit 5
-  hyper-dlp url dQw4w9WgXcQ
   hyper-dlp download "https://music.youtube.com/watch?v=dQw4w9WgXcQ" -o music
+  hyper-dlp browse MPREb_q16Gzaa1WK8
+  hyper-dlp radio dWznTIKG26k
 `
 
 func main() {
@@ -39,6 +42,10 @@ func main() {
 		err = cmdURL(os.Args[2:])
 	case "download", "dl", "d":
 		err = cmdDownload(os.Args[2:])
+	case "browse":
+		err = cmdBrowse(os.Args[2:])
+	case "radio", "r":
+		err = cmdRadio(os.Args[2:])
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return
@@ -222,6 +229,65 @@ func cmdDownload(args []string) error {
 	}
 	fmt.Printf("saved %s (%s)\n", dest, human(st.ContentLength))
 	return nil
+}
+
+func cmdBrowse(args []string) error {
+	as := parseFlags(args)
+	if len(as.pos) < 1 {
+		return fmt.Errorf("missing browse id")
+	}
+	ctx := context.Background()
+	page, err := newClient(ctx).Browse(ctx, as.pos[0])
+	if err != nil {
+		return err
+	}
+	if as.has("json") {
+		return printJSON(page)
+	}
+	printPage(page)
+	return nil
+}
+
+func cmdRadio(args []string) error {
+	as := parseFlags(args)
+	if len(as.pos) < 1 {
+		return fmt.Errorf("missing video id or URL")
+	}
+	ctx := context.Background()
+	page, err := newClient(ctx).Next(ctx, innertube.ExtractVideoID(as.pos[0]), as.get("playlist"))
+	if err != nil {
+		return err
+	}
+	if as.has("json") {
+		return printJSON(page)
+	}
+	printPage(page)
+	return nil
+}
+
+func printPage(page *innertube.Page) {
+	if page.Title != "" {
+		fmt.Println(page.Title)
+		if page.Subtitle != "" {
+			fmt.Println(page.Subtitle)
+		}
+	}
+	for i, it := range page.Items {
+		line := fmt.Sprintf("%2d. [%s] %s", i+1, it.Type, it.Title)
+		if it.Artists != "" {
+			line += "  -  " + it.Artists
+		}
+		if it.Duration != "" {
+			line += "  [" + it.Duration + "]"
+		}
+		if it.VideoID != "" {
+			line += "  " + it.VideoID
+		}
+		if it.BrowseID != "" {
+			line += "  " + it.BrowseID
+		}
+		fmt.Println(line)
+	}
 }
 
 // ---- helpers ----------------------------------------------------------------

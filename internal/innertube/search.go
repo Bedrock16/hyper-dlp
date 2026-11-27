@@ -20,7 +20,39 @@ type Track struct {
 
 const songsFilter = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
 
+// searchFilters maps a result type to YouTube Music's opaque filter token.
+var searchFilters = map[string]string{
+	"songs":     songsFilter,
+	"albums":    "EgWKAQIYAWoMEA4QChADEAQQCRAF",
+	"artists":   "EgWKAQIgAWoMEA4QChADEAQQCRAF",
+	"playlists": "Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo%3D",
+	"videos":    "EgWKAQIQAWoMEA4QChADEAQQCRAF",
+}
+
 var durationRe = regexp.MustCompile(`^\d+:\d{2}(?::\d{2})?$`)
+
+// SearchType searches with a filter ("songs", "albums", "artists", "playlists",
+// "videos") and returns normalized items.
+func (c *Client) SearchType(ctx context.Context, query, kind string, limit int) ([]Item, error) {
+	filter, ok := searchFilters[kind]
+	if !ok {
+		filter = songsFilter
+	}
+	body := map[string]any{
+		"context": c.context(webRemix),
+		"query":   query,
+		"params":  filter,
+	}
+	data, err := c.post(ctx, webRemix, "search", body)
+	if err != nil {
+		return nil, err
+	}
+	items := collectItems(data)
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
 
 // Search returns YouTube Music songs for a query. The "all data at once" bit:
 // a single request returns title, artists, album, duration and artwork for
