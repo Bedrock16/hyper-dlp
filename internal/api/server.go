@@ -195,7 +195,8 @@ func (s *Server) proxyAudio(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("missing video id"))
 		return
 	}
-	st, err := s.resolve(ctx, id, qualityFromQuery(r))
+	q := qualityFromQuery(r)
+	st, err := s.resolve(ctx, id, q)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
@@ -227,21 +228,20 @@ func (s *Server) proxyAudio(w http.ResponseWriter, r *http.Request, id string) {
 		end = total - 1
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, st.URL, nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	for k, v := range st.Headers() {
-		req.Header.Set(k, v)
-	}
-	req.Header.Set("Accept-Encoding", "identity")
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-
-	resp, err := s.client.HTTP.Do(req)
+	resp, err := s.upstreamAudio(ctx, st, start, end)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
+	}
+	// A cached URL can expire mid-session: invalidate it, re-resolve and retry.
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone {
+		resp.Body.Close()
+		s.cache.del(id + "|" + q.String())
+		if st2, rerr := s.resolve(ctx, id, q); rerr == nil {
+			if resp2, rerr2 := s.upstreamAudio(ctx, st2, start, end); rerr2 == nil {
+				st, resp = st2, resp2
+			}
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
@@ -259,6 +259,19 @@ func (s *Server) proxyAudio(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	_, _ = io.Copy(w, resp.Body)
+}
+
+func (s *Server) upstreamAudio(ctx context.Context, st *innertube.Stream, start, end int64) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, st.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range st.Headers() {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	return s.client.HTTP.Do(req)
 }
 
 func (s *Server) probeTotal(ctx context.Context, st *innertube.Stream) (int64, error) {
@@ -309,10 +322,16 @@ func (c *streamCache) get(id string) *innertube.Stream {
 	return v.st
 }
 
-func (c *streamCache) set(id string, st *innertube.Stream) {
+func (c *streamCache) set(key string, st *innertube.Stream) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.m[id] = cachedStream{st: st, exp: time.Now().Add(30 * time.Minute)}
+	c.m[key] = cachedStream{st: st, exp: time.Now().Add(30 * time.Minute)}
+}
+
+func (c *streamCache) del(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.m, key)
 }
 
 func (s *Server) resolve(ctx context.Context, id string, q innertube.Quality) (*innertube.Stream, error) {

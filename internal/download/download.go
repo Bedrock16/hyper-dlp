@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // googlevideo rejects open-ended ranges (HTTP 403) for some client profiles, so
@@ -18,16 +20,21 @@ const (
 	maxChunk = 16 << 20
 	minChunk = 1 << 20
 
-	// parallel path: used for fresh, known-size downloads above the threshold.
 	parallelThreshold = 6 << 20
 	parallelChunk     = 4 << 20
 	parallelWorkers   = 4
+
+	maxRefreshes = 3
 )
 
+// Refresher re-resolves a fresh stream URL when the current one expires or is
+// rejected.
+type Refresher func(ctx context.Context) (url string, headers map[string]string, err error)
+
 // ToFile streams rawurl to dest, resuming a previous ".part" file when present.
-// Large fresh downloads use several parallel ranges; anything else falls back to
-// a resumable sequential fetch.
-func ToFile(ctx context.Context, hc *http.Client, rawurl, dest string, headers map[string]string, contentLength int64) error {
+// A 403/410/429 triggers refresh (when provided) and resume, so long downloads
+// survive URL expiry.
+func ToFile(ctx context.Context, hc *http.Client, rawurl, dest string, headers map[string]string, contentLength int64, refresh Refresher) error {
 	part := dest + ".part"
 	var offset int64
 	if fi, err := os.Stat(part); err == nil {
@@ -38,14 +45,15 @@ func ToFile(ctx context.Context, hc *http.Client, rawurl, dest string, headers m
 		if err := parallelDownload(ctx, hc, rawurl, part, headers, contentLength); err == nil {
 			return os.Rename(part, dest)
 		}
-		// Server refused concurrent ranges (or something else): restart cleanly.
+		// Server refused concurrent ranges (or something else): restart cleanly
+		// and let the resumable path (with refresh) take over.
 		_ = os.Remove(part)
 		offset = 0
 	}
-	return sequentialDownload(ctx, hc, rawurl, part, dest, headers, contentLength, offset)
+	return sequentialDownload(ctx, hc, rawurl, part, dest, headers, contentLength, offset, refresh)
 }
 
-func sequentialDownload(ctx context.Context, hc *http.Client, rawurl, part, dest string, headers map[string]string, contentLength, offset int64) error {
+func sequentialDownload(ctx context.Context, hc *http.Client, rawurl, part, dest string, headers map[string]string, contentLength, offset int64, refresh Refresher) error {
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
@@ -55,6 +63,7 @@ func sequentialDownload(ctx context.Context, hc *http.Client, rawurl, part, dest
 	total := contentLength
 	pr := &progress{total: total}
 	chunk := int64(maxChunk)
+	refreshes := 0
 
 	for total <= 0 || offset < total {
 		end := offset + chunk - 1
@@ -98,13 +107,31 @@ func sequentialDownload(ctx context.Context, hc *http.Client, rawurl, part, dest
 			resp.Body.Close()
 			total = offset
 			continue
-		case http.StatusForbidden:
+		case http.StatusForbidden, http.StatusGone, http.StatusTooManyRequests:
+			code := resp.StatusCode
 			resp.Body.Close()
-			if chunk > minChunk {
+			// Expired URL or throttling: re-resolve and resume from where we are.
+			if refresh != nil && refreshes < maxRefreshes && (code == http.StatusTooManyRequests || code == http.StatusGone || urlExpired(rawurl)) {
+				if u, h, rerr := refresh(ctx); rerr == nil {
+					refreshes++
+					rawurl, headers = u, h
+					backoff(refreshes)
+					continue
+				}
+			}
+			if code == http.StatusForbidden && chunk > minChunk {
 				chunk /= 2 // this range size was rejected; try smaller
 				continue
 			}
-			return fmt.Errorf("download: HTTP %d (range rejected)", resp.StatusCode)
+			if refresh != nil && refreshes < maxRefreshes {
+				if u, h, rerr := refresh(ctx); rerr == nil {
+					refreshes++
+					rawurl, headers = u, h
+					backoff(refreshes)
+					continue
+				}
+			}
+			return fmt.Errorf("download: HTTP %d", code)
 		default:
 			resp.Body.Close()
 			return fmt.Errorf("download: HTTP %d", resp.StatusCode)
@@ -236,6 +263,32 @@ func fetchRange(ctx context.Context, hc *http.Client, rawurl string, headers map
 		}
 	}
 	return nil
+}
+
+// urlExpired reports whether a googlevideo URL's `expire` timestamp has passed
+// (with a small safety margin).
+func urlExpired(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	e := u.Query().Get("expire")
+	if e == "" {
+		return false
+	}
+	sec, err := strconv.ParseInt(e, 10, 64)
+	if err != nil {
+		return false
+	}
+	return time.Now().Unix() > sec-60
+}
+
+func backoff(n int) {
+	d := time.Duration(1<<uint(n-1)) * 400 * time.Millisecond
+	if d > 5*time.Second {
+		d = 5 * time.Second
+	}
+	time.Sleep(d)
 }
 
 func discoverTotal(resp *http.Response, offset int64) int64 {

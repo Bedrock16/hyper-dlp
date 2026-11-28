@@ -89,40 +89,57 @@ func (c *Client) post(ctx context.Context, p ClientProfile, endpoint string, bod
 	}
 	endpoint = strings.TrimPrefix(endpoint, "/")
 	u := fmt.Sprintf("https://%s/youtubei/v1/%s?prettyPrint=false", p.APIHost, endpoint)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", p.UserAgent)
-	req.Header.Set("X-YouTube-Client-Name", p.ClientID)
-	req.Header.Set("X-YouTube-Client-Version", p.Version)
-	req.Header.Set("Origin", "https://"+p.APIHost)
-	req.Header.Set("Referer", "https://"+p.APIHost+"/")
-	req.Header.Set("Accept-Language", c.Language)
-	if c.VisitorData != "" {
-		req.Header.Set("X-Goog-Visitor-Id", c.VisitorData)
-	}
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(1<<uint(attempt-1)) * 500 * time.Millisecond):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", p.UserAgent)
+		req.Header.Set("X-YouTube-Client-Name", p.ClientID)
+		req.Header.Set("X-YouTube-Client-Version", p.Version)
+		req.Header.Set("Origin", "https://"+p.APIHost)
+		req.Header.Set("Referer", "https://"+p.APIHost+"/")
+		req.Header.Set("Accept-Language", c.Language)
+		if c.VisitorData != "" {
+			req.Header.Set("X-Goog-Visitor-Id", c.VisitorData)
+		}
 
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, err
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		resp.Body.Close()
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.UseNumber()
+			var out map[string]any
+			if err := dec.Decode(&out); err != nil {
+				return nil, fmt.Errorf("decode %s: %w", endpoint, err)
+			}
+			return out, nil
+		}
+		lastErr = fmt.Errorf("innertube %s (%s): HTTP %d", endpoint, p.Name, resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			continue
+		}
+		return nil, lastErr
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("innertube %s (%s): HTTP %d", endpoint, p.Name, resp.StatusCode)
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var out map[string]any
-	if err := dec.Decode(&out); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", endpoint, err)
-	}
-	return out, nil
+	return nil, lastErr
 }
 
 // FetchVisitorData grabs a visitor id, which some clients require to avoid

@@ -229,7 +229,14 @@ func cmdDownload(args []string) error {
 	}
 	dest := filepath.Join(outDir, base+"."+st.Extension)
 
-	if err := download.ToFile(ctx, c.HTTP, st.URL, dest, st.Headers(), st.ContentLength); err != nil {
+	refresh := func(ctx context.Context) (string, map[string]string, error) {
+		st2, rerr := c.GetStreamQuality(ctx, id, q)
+		if rerr != nil {
+			return "", nil, rerr
+		}
+		return st2.URL, st2.Headers(), nil
+	}
+	if err := download.ToFile(ctx, c.HTTP, st.URL, dest, st.Headers(), st.ContentLength, refresh); err != nil {
 		return err
 	}
 
