@@ -145,6 +145,8 @@ Web app playback (no CORS issues — the proxy handles signing/expiry):
   radio is just the song's `video_id`.
 - Audio is delivered as **m4a (AAC, itag 140/141)** or **webm (Opus, itag 251)**
   depending on availability; use the `extension`/`mime_type` fields.
+- `?quality=auto|high|opus|aac|low` selects the codec on `/song`, `/stream/{id}`
+  and `/stream/{id}/audio`.
 - No authentication is implemented. If exposing the server beyond localhost, put
   it behind an API key / reverse proxy.
 

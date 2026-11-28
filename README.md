@@ -51,6 +51,20 @@ These cost the most time to discover, so they are handled explicitly:
    tried. `VISIONOS` reliably serves whole files (including the full range in
    one request), so it is tried first and used for the fast path.
 
+## Speed & reliability
+
+- **Disk-cached `visitorData`** — skips an HTTPS round trip on every run
+  (~0.6 s saved per command).
+- **Parallel range download** for fresh files over 6 MB (4 connections), with
+  automatic fallback to a resumable sequential fetch.
+- **URL refresh on expiry** — a `403`/`410` mid-download re-resolves a fresh
+  stream URL and resumes; `429`/`5xx` InnerTube calls retry with backoff.
+- **Quality selection** — `--quality auto|high|opus|aac|low` (and
+  `?quality=` on the API).
+- **Tags** — M4A gets title/artist plus cover art; WebM/Opus gets
+  Vorbis-comment tags (cover art in WebM is not embedded — players are
+  unreliable about it).
+
 ## Build
 
 Requires [Go](https://go.dev/dl/) 1.22+.
@@ -69,6 +83,8 @@ The stripped binary is ~7 MB with zero runtime dependencies.
 hyper-dlp search "Tame Impala" --limit 5
 hyper-dlp url dWznTIKG26k --json
 hyper-dlp download "https://music.youtube.com/watch?v=dQw4w9WgXcQ" -o music
+hyper-dlp download dWznTIKG26k -o music --quality opus   # opus/webm, tagged
+hyper-dlp download dWznTIKG26k -o music --quality aac    # m4a + cover art
 hyper-dlp browse MPREb_q16Gzaa1WK8          # an album
 hyper-dlp radio dWznTIKG26k                 # a radio / automix
 ```
@@ -140,9 +156,9 @@ fetch googlevideo itself.
 
 - [ ] `n=` parameter transform + PO-token support for WEB clients
 - [ ] Optional `--via-ytdlp` fallback when a URL is protected
-- [ ] Opus/WebM tagging (Vorbis comments)
 - [ ] Lyrics + podcast episodes
 - [ ] Pagination / continuation for long playlists
+- [ ] Bulk download (album / playlist) with an `.m3u`
 
 ## Credits
 
