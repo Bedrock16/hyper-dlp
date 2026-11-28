@@ -21,7 +21,7 @@ const usage = `hyper-dlp - lightweight YouTube Music grabber + API
 Usage:
   hyper-dlp search   <query> [--limit N] [--json]
   hyper-dlp url      <videoId|URL> [--json]
-  hyper-dlp download <videoId|URL> [-o DIR] [--name NAME] [--no-tag] [--json]
+  hyper-dlp download <videoId|URL> [-o DIR] [--name NAME] [--quality Q] [--no-tag] [--json]
   hyper-dlp serve    [--addr :8080]
   hyper-dlp browse   <browseId> [--json]
   hyper-dlp radio    <videoId|URL> [--json]
@@ -110,6 +110,18 @@ func (a *argSet) get(names ...string) string {
 	return ""
 }
 
+func parseQuality(as *argSet) (innertube.Quality, error) {
+	s := as.get("quality", "q")
+	if s == "" {
+		return innertube.QualityAuto, nil
+	}
+	q, ok := innertube.ParseQuality(s)
+	if !ok {
+		return innertube.QualityAuto, fmt.Errorf("unknown quality %q (use auto|high|opus|aac|low)", s)
+	}
+	return q, nil
+}
+
 // ---- commands ---------------------------------------------------------------
 
 func newClient(ctx context.Context) *innertube.Client {
@@ -158,12 +170,16 @@ func cmdSearch(args []string) error {
 }
 
 func cmdURL(args []string) error {
-	as := parseFlags(args)
+	as := parseFlags(args, "quality", "q")
 	if len(as.pos) < 1 {
 		return fmt.Errorf("missing video id or URL")
 	}
+	q, err := parseQuality(as)
+	if err != nil {
+		return err
+	}
 	ctx := context.Background()
-	st, err := newClient(ctx).GetStream(ctx, innertube.ExtractVideoID(as.pos[0]))
+	st, err := newClient(ctx).GetStreamQuality(ctx, innertube.ExtractVideoID(as.pos[0]), q)
 	if err != nil {
 		return err
 	}
@@ -179,9 +195,13 @@ func cmdURL(args []string) error {
 }
 
 func cmdDownload(args []string) error {
-	as := parseFlags(args, "o", "output", "name")
+	as := parseFlags(args, "o", "output", "name", "quality", "q")
 	if len(as.pos) < 1 {
 		return fmt.Errorf("missing video id or URL")
+	}
+	q, err := parseQuality(as)
+	if err != nil {
+		return err
 	}
 	outDir := as.get("o", "output")
 	if outDir == "" {
@@ -191,7 +211,7 @@ func cmdDownload(args []string) error {
 
 	ctx := context.Background()
 	c := newClient(ctx)
-	st, err := c.GetStream(ctx, id)
+	st, err := c.GetStreamQuality(ctx, id, q)
 	if err != nil {
 		return err
 	}

@@ -96,7 +96,7 @@ func (s *Server) handleSong(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("missing video id"))
 		return
 	}
-	st, err := s.resolve(r.Context(), id)
+	st, err := s.resolve(r.Context(), id, qualityFromQuery(r))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
@@ -116,7 +116,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		s.proxyAudio(w, r, innertube.ExtractVideoID(strings.TrimSuffix(rest, "/audio")))
 		return
 	}
-	st, err := s.resolve(r.Context(), innertube.ExtractVideoID(rest))
+	st, err := s.resolve(r.Context(), innertube.ExtractVideoID(rest), qualityFromQuery(r))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
@@ -195,7 +195,7 @@ func (s *Server) proxyAudio(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("missing video id"))
 		return
 	}
-	st, err := s.resolve(ctx, id)
+	st, err := s.resolve(ctx, id, qualityFromQuery(r))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
@@ -315,16 +315,24 @@ func (c *streamCache) set(id string, st *innertube.Stream) {
 	c.m[id] = cachedStream{st: st, exp: time.Now().Add(30 * time.Minute)}
 }
 
-func (s *Server) resolve(ctx context.Context, id string) (*innertube.Stream, error) {
-	if st := s.cache.get(id); st != nil {
+func (s *Server) resolve(ctx context.Context, id string, q innertube.Quality) (*innertube.Stream, error) {
+	key := id + "|" + q.String()
+	if st := s.cache.get(key); st != nil {
 		return st, nil
 	}
-	st, err := s.client.GetStream(ctx, id)
+	st, err := s.client.GetStreamQuality(ctx, id, q)
 	if err != nil {
 		return nil, err
 	}
-	s.cache.set(id, st)
+	s.cache.set(key, st)
 	return st, nil
+}
+
+func qualityFromQuery(r *http.Request) innertube.Quality {
+	if q, ok := innertube.ParseQuality(r.URL.Query().Get("quality")); ok {
+		return q
+	}
+	return innertube.QualityAuto
 }
 
 // ---- helpers ----------------------------------------------------------------
