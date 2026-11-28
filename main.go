@@ -114,7 +114,7 @@ func (a *argSet) get(names ...string) string {
 
 func newClient(ctx context.Context) *innertube.Client {
 	c := innertube.New()
-	if vd, err := c.FetchVisitorData(ctx); err == nil {
+	if vd, err := c.Visitor(ctx); err == nil {
 		c.VisitorData = vd
 	}
 	return c
